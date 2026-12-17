@@ -1,0 +1,8 @@
+defaultProject: develop-retail-oms
+defaultLocation: EUROPE-WEST9
+defaultDataset: dwh
+defaultAssertionDataset: dataform_assertions
+dataformCoreVersion: 3.2.1
+vars:
+  gcs_bucket: demo-oms-bucket
+  gcs_prefix: rop_fl003_0100_erp_gcp_extractToGCS/raw
