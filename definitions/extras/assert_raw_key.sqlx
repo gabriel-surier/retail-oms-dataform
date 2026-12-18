@@ -1,0 +1,38 @@
+config {
+  type: "assertion",
+  tags: ["raw", "batch"],
+  description: "Key control of the raw tables loaded by Airflow: no NULL key and no duplicate key in the data sources."
+}
+
+SELECT 'raw_customer' AS table_name, CAST(customer_id AS STRING) AS key_value, COUNT(*) AS row_num
+FROM ${ref("raw_customer")}
+GROUP BY customer_id
+HAVING customer_id IS NULL OR COUNT(*) > 1
+
+UNION ALL
+
+SELECT 'raw_product' AS table_name, CAST(product_id AS STRING) AS key_value, COUNT(*) AS row_num
+FROM ${ref("raw_product")}
+GROUP BY product_id
+HAVING product_id IS NULL OR COUNT(*) > 1
+
+UNION ALL
+
+SELECT 'raw_carrier' AS table_name, CAST(carrier_id AS STRING) AS key_value, COUNT(*) AS row_num
+FROM ${ref("raw_carrier")}
+GROUP BY carrier_id
+HAVING carrier_id IS NULL OR COUNT(*) > 1
+
+UNION ALL
+
+SELECT 'raw_sales_order' AS table_name, CAST(order_id AS STRING) AS key_value, COUNT(*) AS row_num
+FROM ${ref("raw_sales_order")}
+GROUP BY order_id
+HAVING order_id IS NULL OR COUNT(*) > 1
+
+UNION ALL
+
+SELECT 'raw_order_line' AS table_name, CAST(order_line_id AS STRING) AS key_value, COUNT(*) AS row_num
+FROM ${ref("raw_order_line")}
+GROUP BY order_line_id
+HAVING order_line_id IS NULL OR COUNT(*) > 1

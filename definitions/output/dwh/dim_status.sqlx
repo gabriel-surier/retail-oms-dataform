@@ -1,0 +1,28 @@
+config {
+  type: "table",
+  schema: "dwh",
+  tags: ["dwh", "batch"],
+  description: "Order statuses: order, terminal status and alert threshold in hours (RG6, RG16). Fixed values, rebuilt every night.",
+  assertions: {
+    uniqueKey: ["status_cd"],
+    nonNull: ["status_cd", "status_desc", "step_num", "terminal_flg", "alert_threshold_hours_num"]
+  }
+}
+
+SELECT
+  s.status_cd,
+  s.status_desc,
+  s.step_num,
+  s.terminal_flg,
+  s.alert_threshold_hours_num,
+  CURRENT_TIMESTAMP() AS tec_load_ts,
+  CURRENT_TIMESTAMP() AS tec_updt_ts
+FROM UNNEST([
+  STRUCT('created' AS status_cd, 'Created' AS status_desc, 1 AS step_num, FALSE AS terminal_flg, 2 AS alert_threshold_hours_num),
+  STRUCT('paid', 'Paid', 2, FALSE, 24),
+  STRUCT('shipped', 'Shipped', 3, FALSE, 78),
+  STRUCT('delivered', 'Delivered', 4, TRUE, -1),
+  STRUCT('cancelled', 'Cancelled', 5, TRUE, -1),
+  STRUCT('returned', 'Returned', 6, TRUE, -1),
+  STRUCT('#', '#', -1, FALSE, -1)
+]) AS s

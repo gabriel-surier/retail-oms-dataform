@@ -6,3 +6,5 @@ dataformCoreVersion: 3.2.1
 vars:
   gcs_bucket: demo-oms-bucket
   gcs_prefix: rop_fl003_0100_erp_gcp_extractToGCS/raw
+  rop_init_date_dataform: "2026-01-01"
+  rop_delta_days_dataform: "5"

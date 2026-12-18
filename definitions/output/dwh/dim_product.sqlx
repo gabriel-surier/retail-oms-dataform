@@ -1,0 +1,51 @@
+config {
+  type: "incremental",
+  schema: "dwh",
+  uniqueKey: ["product_id"],
+  tags: ["dwh", "batch"],
+  description: "Product catalogue for analysis. MERGE on product_id, unknown member -1. unit_price_amt is the catalogue price (RG9), not the price frozen on the line.",
+  assertions: {
+    uniqueKey: ["product_id"],
+    nonNull: ["product_id", "product_desc", "category_cd", "brand_desc", "unit_price_amt"]
+  }
+}
+
+-- Columns compared to detect a change: an unchanged row is not merged.
+js {
+  const compared = ["product_desc", "category_cd", "brand_desc", "unit_price_amt"];
+}
+
+WITH source_row AS (
+  SELECT
+    product_id,
+    COALESCE(product_name, '#') AS product_desc,
+    COALESCE(category_cd, '#') AS category_cd,
+    COALESCE(brand_name, '#') AS brand_desc,
+    COALESCE(unit_price_amt, 0) AS unit_price_amt
+  FROM ${ref("raw_product")}
+
+  UNION ALL
+
+  -- Unknown member
+  SELECT
+    -1,
+    '#',
+    '#',
+    '#',
+    0
+)
+
+SELECT
+  s.product_id,
+  s.product_desc,
+  s.category_cd,
+  s.brand_desc,
+  s.unit_price_amt,
+  ${when(incremental(), "COALESCE(t.tec_load_ts, CURRENT_TIMESTAMP())", "CURRENT_TIMESTAMP()")} AS tec_load_ts,
+  CURRENT_TIMESTAMP() AS tec_updt_ts
+FROM source_row AS s
+${when(incremental(),
+`LEFT JOIN ${self()} AS t
+  ON t.product_id = s.product_id
+WHERE t.product_id IS NULL
+   OR ${utils.rowHash("s", compared)} != ${utils.rowHash("t", compared)}`)}

@@ -1,0 +1,175 @@
+config {
+  type: "incremental",
+  schema: "dwh",
+  uniqueKey: ["order_id", "order_line_id"],
+  tags: ["dwh", "batch"],
+  description: "Sales lines: one row per article of an order. MERGE from the raw delta: new or changed rows only. The order totals are recomputed over every line of each touched order, not only over the delta lines.",
+  bigquery: {
+    partitionBy: "date_id",
+    clusterBy: ["order_id"],
+    // FinOps: the MERGE reads only the partitions that can still change
+    updatePartitionFilter: constants.MUTABLE_PARTITION_FILTER
+  },
+  assertions: {
+    uniqueKey: ["order_id", "order_line_id"],
+    nonNull: ["order_id", "order_line_id", "date_id", "customer_id", "product_id", "quantity_num", "vat_rate_num",
+              "line_amt", "line_excl_vat_amt", "order_total_amt", "order_total_excl_vat_amt", "deleted_flg", "returned_flg"]
+  }
+}
+
+js {
+  // returned_flg is set by the stream (fact_order_line_returned_upd), it is kept as it is here
+  const compared = ["date_id", "customer_id", "product_id", "quantity_num", "vat_rate_num", "line_amt",
+                    "line_excl_vat_amt", "order_total_amt", "order_total_excl_vat_amt", "deleted_flg"];
+}
+
+WITH delta_line AS (
+  -- Lines of the raw delta, with the new values
+  SELECT
+    ol.order_id,
+    ol.order_line_id,
+    COALESCE(dp.product_id, -1) AS product_id,
+    COALESCE(ol.quantity_num, 0) AS quantity_num,
+    COALESCE(ol.vat_rate_num, -1) AS vat_rate_num,
+    ROUND(COALESCE(ol.quantity_num, 0) * COALESCE(ol.unit_price_amt, 0), 2) AS line_amt,
+    IF(ol.vat_rate_num IS NULL, 0,
+       ROUND(COALESCE(ol.quantity_num, 0) * COALESCE(ol.unit_price_amt, 0) / (1 + ol.vat_rate_num / 100), 2)) AS line_excl_vat_amt,
+    ol.deleted_ts IS NOT NULL AS deleted_flg
+  FROM ${ref("raw_order_line")} AS ol
+  LEFT JOIN ${ref("dim_product")} AS dp
+    ON dp.product_id = ol.product_id
+),
+
+touched_order AS (
+  SELECT DISTINCT order_id
+  FROM delta_line
+),
+
+existing_line AS (
+  -- Lines already loaded for the touched orders, empty on a full refresh
+  ${when(incremental(),
+  `SELECT f.*
+  FROM ${self()} AS f
+  JOIN touched_order USING (order_id)
+  -- FinOps: constant filter, BigQuery prunes the partitions
+  WHERE f.${constants.MUTABLE_PARTITION_FILTER}`,
+  `SELECT
+    CAST(NULL AS INT64) AS order_id,
+    CAST(NULL AS INT64) AS order_line_id,
+    CAST(NULL AS DATE) AS date_id,
+    CAST(NULL AS INT64) AS customer_id,
+    CAST(NULL AS INT64) AS product_id,
+    CAST(NULL AS INT64) AS quantity_num,
+    CAST(NULL AS NUMERIC) AS vat_rate_num,
+    CAST(NULL AS NUMERIC) AS line_amt,
+    CAST(NULL AS NUMERIC) AS line_excl_vat_amt,
+    CAST(NULL AS NUMERIC) AS order_total_amt,
+    CAST(NULL AS NUMERIC) AS order_total_excl_vat_amt,
+    CAST(NULL AS BOOL) AS deleted_flg,
+    CAST(NULL AS BOOL) AS returned_flg,
+    CAST(NULL AS TIMESTAMP) AS tec_load_ts,
+    CAST(NULL AS TIMESTAMP) AS tec_updt_ts
+  FROM UNNEST([1])
+  WHERE FALSE`)}
+),
+
+order_attr AS (
+  -- Day and customer of the order: raw delta first, else what the fact already holds
+  SELECT
+    t.order_id,
+    COALESCE(DATE(so.created_ts, "${constants.TZ}"), ex.date_id, ${constants.UNKNOWN_DATE}) AS date_id,
+    COALESCE(so.customer_id, ex.customer_id, -1) AS customer_id
+  FROM touched_order AS t
+  LEFT JOIN ${ref("raw_sales_order")} AS so
+    ON so.order_id = t.order_id
+  LEFT JOIN (
+    SELECT order_id, ANY_VALUE(date_id) AS date_id, ANY_VALUE(customer_id) AS customer_id
+    FROM existing_line
+    GROUP BY order_id
+  ) AS ex
+    ON ex.order_id = t.order_id
+),
+
+all_line AS (
+  -- Delta lines
+  SELECT
+    d.order_id,
+    d.order_line_id,
+    a.date_id,
+    a.customer_id,
+    d.product_id,
+    d.quantity_num,
+    d.vat_rate_num,
+    d.line_amt,
+    d.line_excl_vat_amt,
+    d.deleted_flg,
+    COALESCE(e.returned_flg, FALSE) AS returned_flg,
+    e.tec_load_ts AS old_tec_load_ts
+  FROM delta_line AS d
+  JOIN order_attr AS a
+    ON a.order_id = d.order_id
+  LEFT JOIN existing_line AS e
+    ON e.order_id = d.order_id
+   AND e.order_line_id = d.order_line_id
+
+  UNION ALL
+
+  -- Other lines of the same orders, unchanged, so that the totals cover the whole order
+  SELECT
+    e.order_id,
+    e.order_line_id,
+    a.date_id,
+    a.customer_id,
+    e.product_id,
+    e.quantity_num,
+    e.vat_rate_num,
+    e.line_amt,
+    e.line_excl_vat_amt,
+    e.deleted_flg,
+    e.returned_flg,
+    e.tec_load_ts AS old_tec_load_ts
+  FROM existing_line AS e
+  JOIN order_attr AS a
+    ON a.order_id = e.order_id
+  WHERE NOT EXISTS (
+    SELECT 1
+    FROM delta_line AS d
+    WHERE d.order_id = e.order_id
+      AND d.order_line_id = e.order_line_id
+  )
+),
+
+final_line AS (
+  SELECT
+    l.* EXCEPT (old_tec_load_ts),
+    -- RG14: deleted lines are out of the order total. Non additive.
+    SUM(IF(l.deleted_flg, 0, l.line_amt)) OVER (PARTITION BY l.order_id) AS order_total_amt,
+    SUM(IF(l.deleted_flg, 0, l.line_excl_vat_amt)) OVER (PARTITION BY l.order_id) AS order_total_excl_vat_amt,
+    COALESCE(l.old_tec_load_ts, CURRENT_TIMESTAMP()) AS tec_load_ts,
+    CURRENT_TIMESTAMP() AS tec_updt_ts
+  FROM all_line AS l
+)
+
+SELECT
+  f.order_id,
+  f.order_line_id,
+  f.date_id,
+  f.customer_id,
+  f.product_id,
+  f.quantity_num,
+  f.vat_rate_num,
+  f.line_amt,
+  f.line_excl_vat_amt,
+  f.order_total_amt,
+  f.order_total_excl_vat_amt,
+  f.deleted_flg,
+  f.returned_flg,
+  f.tec_load_ts,
+  f.tec_updt_ts
+FROM final_line AS f
+LEFT JOIN existing_line AS e
+  ON e.order_id = f.order_id
+ AND e.order_line_id = f.order_line_id
+-- New or changed rows only
+WHERE e.order_line_id IS NULL
+   OR ${utils.rowHash("f", compared)} != ${utils.rowHash("e", compared)}

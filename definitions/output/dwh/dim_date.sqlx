@@ -1,0 +1,44 @@
+config {
+  type: "table",
+  schema: "dwh",
+  tags: ["dwh", "batch"],
+  description: "Calendar from January 1 of the year of rop_init_date_dataform to December 31 of next year, plus the unknown member 9999-12-31. Rebuilt at every run. rop_init_date_dataform is a compilation variable, injected by Airflow.",
+  assertions: {
+    uniqueKey: ["date_id"],
+    nonNull: ["date_id", "week_num", "month_num", "year_num", "weekday_desc"]
+  }
+}
+
+js {
+  // Fails the compilation, not the BigQuery job, when the variable is missing or malformed.
+  const ropInitDate = dataform.projectConfig.vars.rop_init_date_dataform;
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(ropInitDate || "")) {
+    throw new Error(`dim_date: rop_init_date_dataform must be YYYY-MM-DD, got "${ropInitDate}"`);
+  }
+}
+
+SELECT
+  d AS date_id,
+  EXTRACT(ISOWEEK FROM d) AS week_num,
+  EXTRACT(MONTH FROM d) AS month_num,
+  EXTRACT(YEAR FROM d) AS year_num,
+  FORMAT_DATE('%A', d) AS weekday_desc,
+  CURRENT_TIMESTAMP() AS tec_load_ts,
+  CURRENT_TIMESTAMP() AS tec_updt_ts
+FROM UNNEST(GENERATE_DATE_ARRAY(
+  -- January 1 of the year of the init date
+  DATE_TRUNC(DATE '${ropInitDate}', YEAR),
+  -- December 31 of next year
+  DATE(EXTRACT(YEAR FROM CURRENT_DATE("${constants.TZ}")) + 1, 12, 31)
+)) AS d
+
+UNION ALL
+
+SELECT
+  ${constants.UNKNOWN_DATE},
+  -1,
+  -1,
+  -1,
+  ${constants.UNKNOWN_CD},
+  CURRENT_TIMESTAMP(),
+  CURRENT_TIMESTAMP()

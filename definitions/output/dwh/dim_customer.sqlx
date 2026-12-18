@@ -1,0 +1,45 @@
+config {
+  type: "incremental",
+  schema: "dwh",
+  uniqueKey: ["customer_id"],
+  tags: ["dwh", "batch"],
+  description: "Customers: segment and country, without nominative identity. MERGE on customer_id, unknown member -1.",
+  assertions: {
+    uniqueKey: ["customer_id"],
+    nonNull: ["customer_id", "segment_cd", "country_cd"]
+  }
+}
+
+-- Columns compared to detect a change: an unchanged row is not merged.
+js {
+  const compared = ["segment_cd", "country_cd"];
+}
+
+WITH source_row AS (
+  SELECT
+    customer_id,
+    COALESCE(segment_cd, '#') AS segment_cd,
+    COALESCE(country_cd, '#') AS country_cd
+  FROM ${ref("raw_customer")}
+
+  UNION ALL
+
+  -- Unknown member
+  SELECT
+    -1,
+    '#',
+    '#'
+)
+
+SELECT
+  s.customer_id,
+  s.segment_cd,
+  s.country_cd,
+  ${when(incremental(), "COALESCE(t.tec_load_ts, CURRENT_TIMESTAMP())", "CURRENT_TIMESTAMP()")} AS tec_load_ts,
+  CURRENT_TIMESTAMP() AS tec_updt_ts
+FROM source_row AS s
+${when(incremental(),
+`LEFT JOIN ${self()} AS t
+  ON t.customer_id = s.customer_id
+WHERE t.customer_id IS NULL
+   OR ${utils.rowHash("s", compared)} != ${utils.rowHash("t", compared)}`)}

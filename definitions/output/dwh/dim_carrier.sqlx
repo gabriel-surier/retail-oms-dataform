@@ -1,0 +1,48 @@
+config {
+  type: "incremental",
+  schema: "dwh",
+  uniqueKey: ["carrier_id"],
+  tags: ["dwh", "batch"],
+  description: "Carriers: service type and promised delay in days (RG17). MERGE on carrier_id, unknown member -1.",
+  assertions: {
+    uniqueKey: ["carrier_id"],
+    nonNull: ["carrier_id", "carrier_desc", "service_cd", "promised_days_num"]
+  }
+}
+
+-- Columns compared to detect a change: an unchanged row is not merged.
+js {
+  const compared = ["carrier_desc", "service_cd", "promised_days_num"];
+}
+
+WITH source_row AS (
+  SELECT
+    carrier_id,
+    COALESCE(carrier_name, '#') AS carrier_desc,
+    COALESCE(service_cd, '#') AS service_cd,
+    COALESCE(promised_days_num, -1) AS promised_days_num
+  FROM ${ref("raw_carrier")}
+
+  UNION ALL
+
+  -- Unknown member
+  SELECT
+    -1,
+    '#',
+    '#',
+    -1
+)
+
+SELECT
+  s.carrier_id,
+  s.carrier_desc,
+  s.service_cd,
+  s.promised_days_num,
+  ${when(incremental(), "COALESCE(t.tec_load_ts, CURRENT_TIMESTAMP())", "CURRENT_TIMESTAMP()")} AS tec_load_ts,
+  CURRENT_TIMESTAMP() AS tec_updt_ts
+FROM source_row AS s
+${when(incremental(),
+`LEFT JOIN ${self()} AS t
+  ON t.carrier_id = s.carrier_id
+WHERE t.carrier_id IS NULL
+   OR ${utils.rowHash("s", compared)} != ${utils.rowHash("t", compared)}`)}
