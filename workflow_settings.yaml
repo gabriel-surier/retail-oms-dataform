@@ -1,7 +1,7 @@
 defaultProject: develop-retail-oms
 defaultLocation: EUROPE-WEST9
 defaultDataset: dwh
-defaultAssertionDataset: dataform_assertions
+defaultAssertionDataset: ops
 dataformCoreVersion: 3.2.1
 vars:
   gcs_bucket: demo-oms-bucket

@@ -1,6 +1,18 @@
 config {
-  type: "declaration",
+  type: "operations",
   schema: "raw",
-  name: "raw_product",
-  description: "Raw copy of oms.product, without transformation. Loaded by Airflow (rop_fl003_0200_erp_gcp_loadToBQ) from the Parquet file of the extract, WRITE_TRUNCATE: delta of the last run, or full history in INIT. tec_load_ts is the time of the extract, written in the Parquet file."
+  hasOutput: true,
+  tags: ["raw", "batch"],
+  description: "Raw copy of oms.product, without transformation. Loaded by Dataform from the Parquet file written by rop_fl003 (LOAD DATA OVERWRITE): delta of the last extract, or full history in INIT. tec_load_ts comes from the Parquet file."
 }
+
+js {
+  const vars = dataform.projectConfig.vars;
+  const uri = `gs://${vars.gcs_bucket}/${vars.gcs_prefix}/product.parquet`;
+}
+
+LOAD DATA OVERWRITE ${self()}
+FROM FILES (
+  format = 'PARQUET',
+  uris = ['${uri}']
+)
