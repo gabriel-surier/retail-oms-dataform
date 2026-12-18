@@ -1,0 +1,27 @@
+name: ci
+
+on:
+  pull_request:
+    branches: [develop, main]
+  push:
+    branches: [develop, main]
+
+jobs:
+  compile:
+    name: dataform compile
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Install Dataform CLI
+        run: npm install -g @dataform/cli@3.2.1
+
+      # Same variable as the one injected by Airflow, so the dim_date check runs too
+      - name: Compile
+        run: dataform compile --vars=rop_init_date_dataform=2026-01-01
